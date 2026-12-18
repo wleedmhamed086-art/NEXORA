@@ -8,7 +8,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,7 @@ PUBLIC_DIR = APP_DIR / "public"
 DB_URL = os.getenv("DATABASE_URL", "").strip()
 DB_PATH = os.getenv("DATABASE_PATH", "./data/nexora.db")
 ADMIN_API_KEY = os.getenv("NEXORA_ADMIN_API_KEY", "")
-ORDER_STATUSES = {"awaiting_payment", "paid", "processing", "fulfilled", "cancelled", "refunded"}
+ORDER_STATUSES = {"awaiting_payment", "fraud_review", "paid", "processing", "fulfilled", "cancelled", "refunded"}
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
@@ -295,7 +295,7 @@ def create_order(payload: OrderInput, request: Request, idempotency_key: str | N
             conn.execute("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price,line_total) VALUES(?,?,?,?,?,?,?)",
                          (str(uuid.uuid4()), order_id, product["id"], product["name"], quantity, str(unit), str(line_total)))
         audit(conn, hashlib.sha256(client_ip.encode()).hexdigest(), "order.created", "order", order_id, {"reference": reference, "currency": currency, "total": str(subtotal)})
-        email_orders = conn.execute("SELECT COUNT(*) AS n FROM orders WHERE customer_email=? AND created_at >= ?", (email_key, (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()).fetchone()["n"]
+        email_orders = conn.execute("SELECT COUNT(*) AS n FROM orders WHERE customer_email=? AND created_at >= ?", (email_key, (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat())).fetchone()["n"]
         signals = []
         score = 0
         if subtotal >= Decimal("500.00"):
@@ -386,23 +386,6 @@ def admin_orders(status_filter: str | None = Query(default=None, alias="status")
             result.append({**dict(row), "items": [dict(i) for i in item_rows], "delivery_payload": None})
     return {"items": result}
 
-@app.post("/api/admin/orders/{reference}/confirm-payment")
-def confirm_payment(reference: str, actor: str = Depends(require_admin)):
-    with db() as conn:
-        row = conn.execute("SELECT * FROM orders WHERE reference=?", (reference.upper(),)).fetchone()
-        if not row:
-            raise HTTPException(404, "Order not found")
-        if row["payment_status"] == "paid":
-            return {"order": public_order(row), "changed": False}
-        if row["status"] == "fraud_review":
-            raise HTTPException(409, "Order is on fraud review and cannot be manually confirmed")
-        if row["status"] in {"cancelled", "refunded"}:
-            raise HTTPException(409, "Cannot confirm payment for a cancelled or refunded order")
-        conn.execute("UPDATE orders SET payment_status='paid',status='paid',updated_at=? WHERE id=?", (now_iso(), row["id"]))
-        audit(conn, actor, "payment.manually_confirmed", "order", row["id"], {"reference": row["reference"]})
-        updated = conn.execute("SELECT * FROM orders WHERE id=?", (row["id"],)).fetchone()
-    return {"order": public_order(updated), "changed": True, "message": "Payment marked as received by an administrator. Supplier fulfilment has not been triggered."}
-
 @app.post("/api/admin/orders/{reference}/deliver")
 def deliver_order(reference: str, delivery: dict[str, Any], actor: str = Depends(require_admin)):
     if not delivery or len(json.dumps(delivery, ensure_ascii=False)) > 20000:
@@ -443,8 +426,8 @@ async def create_scarabpay_checkout(reference: str, payload: dict[str, str]):
             raise HTTPException(404, "Order not found")
         if order["payment_status"] == "paid":
             return {"status": "paid", "reference": order["reference"], "checkout_url": None}
-        if order["status"] in {"cancelled", "refunded"}:
-            raise HTTPException(409, "This order cannot be paid")
+        if order["status"] in {"cancelled", "refunded", "fraud_review"}:
+            raise HTTPException(409, "This order is not eligible for checkout")
         if order["currency"] != "USD":
             raise HTTPException(422, "ScarabPay checkout currently requires USD-priced orders")
         if order["payment_invoice_id"] and order["payment_checkout_url"]:
@@ -521,6 +504,8 @@ async def scarabpay_payment_webhook(request: Request):
                 raise HTTPException(409, "Payment amount, status or currency does not match the order")
             if order["payment_invoice_id"] and data.get("id") != order["payment_invoice_id"]:
                 raise HTTPException(409, "Invoice does not match this order")
+            if order["status"] == "fraud_review":
+                raise HTTPException(409, "Order is under fraud review and cannot be settled automatically")
             if order["payment_status"] != "paid":
                 conn.execute("UPDATE orders SET payment_status='paid',status='paid',updated_at=? WHERE id=?", (now_iso(), order["id"]))
                 audit(conn, "scarabpay", "payment.confirmed", "order", order["id"], {"reference": reference, "invoice_id": data.get("id")})
