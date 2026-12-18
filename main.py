@@ -368,8 +368,27 @@ def admin_products(actor: str = Depends(require_admin)):
 @app.get("/api/admin/fraud-events")
 def admin_fraud_events(limit: int = Query(default=100, ge=1, le=200), actor: str = Depends(require_admin)):
     with db() as conn:
-        rows = conn.execute("SELECT id,order_id,customer_email,risk_score,risk_level,signals,decision,created_at FROM fraud_events ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute("SELECT f.id,f.order_id,o.reference,o.status AS order_status,f.customer_email,f.risk_score,f.risk_level,f.signals,f.decision,f.created_at FROM fraud_events f LEFT JOIN orders o ON o.id=f.order_id ORDER BY f.created_at DESC LIMIT ?", (limit,)).fetchall()
     return {"items": [{**dict(row), "signals": json.loads(row["signals"])} for row in rows]}
+
+@app.post("/api/admin/orders/{reference}/fraud-review")
+def review_fraud_order(reference: str, payload: dict[str, str], actor: str = Depends(require_admin)):
+    decision = (payload.get("decision") or "").strip().lower()
+    reason = (payload.get("reason") or "").strip()
+    if decision not in {"approve", "reject"} or not reason or len(reason) > 1000:
+        raise HTTPException(422, "A valid decision and review reason are required")
+    with db() as conn:
+        order = conn.execute("SELECT * FROM orders WHERE reference=?", (reference.upper(),)).fetchone()
+        if not order:
+            raise HTTPException(404, "Order not found")
+        if order["status"] != "fraud_review":
+            raise HTTPException(409, "Order is not awaiting fraud review")
+        new_status = "awaiting_payment" if decision == "approve" else "cancelled"
+        conn.execute("UPDATE orders SET status=?,updated_at=? WHERE id=?", (new_status, now_iso(), order["id"]))
+        conn.execute("UPDATE fraud_events SET decision=? WHERE order_id=?", (decision, order["id"]))
+        audit(conn, actor, "order.fraud_reviewed", "order", order["id"], {"decision": decision, "reason": reason})
+        updated = conn.execute("SELECT * FROM orders WHERE id=?", (order["id"],)).fetchone()
+    return {"order": public_order(updated), "decision": decision}
 
 @app.get("/api/admin/orders")
 def admin_orders(status_filter: str | None = Query(default=None, alias="status"), limit: int = Query(default=100, ge=1, le=200), actor: str = Depends(require_admin)):
@@ -394,8 +413,12 @@ def deliver_order(reference: str, delivery: dict[str, Any], actor: str = Depends
         row = conn.execute("SELECT * FROM orders WHERE reference=?", (reference.upper(),)).fetchone()
         if not row:
             raise HTTPException(404, "Order not found")
+        if row["status"] == "fraud_review":
+            raise HTTPException(409, "Order is under fraud review and cannot be delivered")
         if row["payment_status"] != "paid":
             raise HTTPException(409, "Order must be paid before delivery")
+        if row["status"] == "fulfilled":
+            raise HTTPException(409, "Order has already been delivered")
         conn.execute("UPDATE orders SET status='fulfilled',supplier_status='fulfilled',delivery_payload=?,updated_at=? WHERE id=?",
                      (json.dumps(delivery, ensure_ascii=False), now_iso(), row["id"]))
         audit(conn, actor, "order.delivered", "order", row["id"], {"reference": row["reference"]})
@@ -499,11 +522,14 @@ async def scarabpay_payment_webhook(request: Request):
         if not order:
             raise HTTPException(404, "Order not found for payment event")
         if event_type == "invoice.paid":
-            paid_amount = money(data.get("paid_amount", "0"))
-            if paid_amount < money(order["total"]) or data.get("status") != "paid" or order["currency"] != "USD":
-                raise HTTPException(409, "Payment amount, status or currency does not match the order")
-            if order["payment_invoice_id"] and data.get("id") != order["payment_invoice_id"]:
-                raise HTTPException(409, "Invoice does not match this order")
+            try:
+                paid_amount = money(data.get("paid_amount", "0"))
+            except Exception:
+                raise HTTPException(409, "Invalid payment amount")
+            if paid_amount != money(order["total"]) or data.get("status") != "paid" or order["currency"] != "USD":
+                raise HTTPException(409, "Payment amount, status or currency does not exactly match the order")
+            if not order["payment_invoice_id"] or not data.get("id") or data.get("id") != order["payment_invoice_id"]:
+                raise HTTPException(409, "A matching stored invoice ID is required before settlement")
             if order["status"] == "fraud_review":
                 raise HTTPException(409, "Order is under fraud review and cannot be settled automatically")
             if order["payment_status"] != "paid":
