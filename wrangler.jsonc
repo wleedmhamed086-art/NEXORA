@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nexora-store",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-09",
+  "assets": {
+    "directory": "./public/",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "nexora-db",
+    "database_id": "00000000-0000-0000-0000-000000000000",
+    "migrations_dir": "cloudflare/migrations"
+  }],
+  "vars": {
+    "SCARABPAY_PAYMENT_API_BASE_URL": "https://scarabpay.com/pay/api/v1",
+    "SCARABPAY_API_BASE_URL": "https://api.scarabpay.com/api/gift-merchants/v1"
+  }
+}

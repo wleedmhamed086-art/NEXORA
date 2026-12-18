@@ -1,0 +1,14 @@
+{
+  "name": "nexora-cloudflare",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create nexora-db",
+    "db:migrate:local": "wrangler d1 migrations apply nexora-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply nexora-db --remote"
+  },
+  "devDependencies": { "wrangler": "^4.50.0" }
+}

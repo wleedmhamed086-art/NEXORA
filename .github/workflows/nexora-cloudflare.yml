@@ -1,0 +1,41 @@
+name: NEXORA Cloudflare checks
+
+on:
+  push:
+    branches:
+      - feature/nexora-cloudflare-d1
+  pull_request:
+    branches:
+      - main
+      - feature/nexora-store-foundation
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Worker JavaScript syntax
+        run: node --check src/index.js
+      - name: Validate Wrangler configuration and D1 migration
+        run: |
+          python - <<'PY'
+          import json, sqlite3
+          from pathlib import Path
+          config = json.loads(Path("wrangler.jsonc").read_text())
+          assert config["main"] == "src/index.js"
+          assert config["d1_databases"][0]["binding"] == "DB"
+          sql = Path("cloudflare/migrations/0001_initial.sql").read_text()
+          db = sqlite3.connect(":memory:")
+          db.executescript(sql)
+          expected = {"products", "orders", "order_items", "webhook_events", "audit_log"}
+          actual = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+          assert expected <= actual, (expected, actual)
+          columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
+          assert {"payment_invoice_id", "payment_checkout_url", "payment_expires_at"} <= columns
+          triggers = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+          assert "prevent_negative_product_stock" in triggers
+          print("Wrangler config, D1 schema and inventory trigger checks passed.")
+          PY
