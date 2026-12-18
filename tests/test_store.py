@@ -75,22 +75,22 @@ def test_payment_required_before_delivery_and_customer_tracking(client):
     )
     assert blocked.status_code == 409
 
-    paid = client.post(
+    manual_payment = client.post(
         f"/api/admin/orders/{ref}/confirm-payment",
         headers={"X-Admin-Key": "test-admin-secret"},
     )
-    assert paid.status_code == 200
+    assert manual_payment.status_code == 404
 
     delivered = client.post(
         f"/api/admin/orders/{ref}/deliver",
         headers={"X-Admin-Key": "test-admin-secret"},
         json={"content": "Download instructions"},
     )
-    assert delivered.status_code == 200
+    assert delivered.status_code == 409
 
     tracked = client.get(f"/api/orders/{ref}", params={"email": "buyer@example.com"})
     assert tracked.status_code == 200
-    assert tracked.json()["delivery"]["content"] == "Download instructions"
+    assert tracked.json()["delivery"] is None
 
 
 def test_admin_closed_without_secret(tmp_path, monkeypatch):
@@ -180,3 +180,24 @@ def test_payment_webhook_rejects_invalid_signature(client, monkeypatch):
         },
     )
     assert response.status_code == 400
+
+
+def test_fraud_review_order_cannot_start_checkout(client):
+    product = add_product(client, "300.00")
+    headers = {"Idempotency-Key": "fraud-review-order"}
+    response = client.post(
+        "/api/orders",
+        headers=headers,
+        json={
+            "customer_email": "highvalue@example.com",
+            "items": [{"product_id": product["id"], "quantity": 2}],
+        },
+    )
+    assert response.status_code == 201
+    order = response.json()["order"]
+    assert order["status"] == "fraud_review"
+    checkout = client.post(
+        f"/api/orders/{order['reference']}/checkout",
+        json={"customer_email": "highvalue@example.com"},
+    )
+    assert checkout.status_code == 503 or checkout.status_code == 409
