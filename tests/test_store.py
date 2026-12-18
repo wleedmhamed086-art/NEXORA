@@ -157,19 +157,17 @@ def test_game_topup_and_transferable_account_categories(client):
         assert response.status_code == 201
         assert response.json()["product"]["category"] == category
 
-def test_scarabpay_checkout_requires_gateway_configuration(client, monkeypatch):
-    monkeypatch.delenv("SCARABPAY_PAYMENT_API_KEY", raising=False)
+def test_checkout_unavailable_until_global_gateway_is_selected(client, monkeypatch):
     product = add_product(client)
     order = place_order(client, product["id"], "checkout-not-configured").json()["order"]
     response = client.post(
         f"/api/orders/{order['reference']}/checkout",
         json={"customer_email": "buyer@example.com"},
     )
-    assert response.status_code == 503
+    assert response.status_code == 404
 
 
-def test_payment_webhook_rejects_invalid_signature(client, monkeypatch):
-    monkeypatch.setenv("SCARABPAY_PAYMENT_WEBHOOK_SECRET", "test-webhook-secret")
+def test_unselected_local_payment_webhook_is_not_exposed(client):
     response = client.post(
         "/api/payments/scarabpay/webhook",
         content=b'{"id":"evt_1","event":"invoice.paid","data":{"order_id":"NX-123","status":"paid","paid_amount":"1.00"}}',
@@ -179,7 +177,7 @@ def test_payment_webhook_rejects_invalid_signature(client, monkeypatch):
             "Content-Type": "application/json",
         },
     )
-    assert response.status_code == 400
+    assert response.status_code == 404
 
 
 def test_fraud_review_order_cannot_start_checkout(client):
