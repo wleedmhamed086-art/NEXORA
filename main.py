@@ -111,6 +111,12 @@ def init_db() -> None:
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
+        CREATE TABLE IF NOT EXISTS fraud_events (
+            id TEXT PRIMARY KEY, order_id TEXT, customer_email TEXT NOT NULL,
+            risk_score INTEGER NOT NULL, risk_level TEXT NOT NULL,
+            signals TEXT NOT NULL, decision TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_fraud_events_email ON fraud_events(customer_email, created_at DESC);
         CREATE TABLE IF NOT EXISTS webhook_events (
             delivery_id TEXT PRIMARY KEY, event_type TEXT NOT NULL,
             processed_at TEXT NOT NULL, payload_hash TEXT NOT NULL
@@ -236,6 +242,14 @@ def list_products(category: str | None = None, q: str | None = Query(default=Non
 @app.post("/api/orders", status_code=status.HTTP_201_CREATED)
 def create_order(payload: OrderInput, request: Request, idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")):
     key = (idempotency_key or "").strip()[:120] or None
+    client_ip = request.client.host if request.client else "unknown"
+    email_key = payload.customer_email.strip().lower()
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    with db() as conn:
+        recent_email = conn.execute("SELECT COUNT(*) AS n FROM orders WHERE customer_email=? AND created_at >= ?", (email_key, cutoff)).fetchone()["n"]
+        recent_ip = conn.execute("SELECT COUNT(*) AS n FROM audit_log WHERE actor=? AND action='order.created' AND created_at >= ?", (hashlib.sha256(client_ip.encode()).hexdigest(), cutoff)).fetchone()["n"]
+        if recent_email >= 8 or recent_ip >= 15:
+            raise HTTPException(429, "Order limit reached. Please try again later.")
     canonical = {"email": payload.customer_email, "name": payload.customer_name, "note": payload.customer_note,
                  "items": sorted([{"product_id": i.product_id, "quantity": i.quantity} for i in payload.items], key=lambda x: x["product_id"])}
     request_hash = hashlib.sha256(json.dumps(canonical, sort_keys=True).encode()).hexdigest()
@@ -280,7 +294,22 @@ def create_order(payload: OrderInput, request: Request, idempotency_key: str | N
         for product, quantity, unit, line_total in lines:
             conn.execute("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price,line_total) VALUES(?,?,?,?,?,?,?)",
                          (str(uuid.uuid4()), order_id, product["id"], product["name"], quantity, str(unit), str(line_total)))
-        audit(conn, "customer", "order.created", "order", order_id, {"reference": reference, "currency": currency, "total": str(subtotal)})
+        audit(conn, hashlib.sha256(client_ip.encode()).hexdigest(), "order.created", "order", order_id, {"reference": reference, "currency": currency, "total": str(subtotal)})
+        email_orders = conn.execute("SELECT COUNT(*) AS n FROM orders WHERE customer_email=? AND created_at >= ?", (email_key, (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()).fetchone()["n"]
+        signals = []
+        score = 0
+        if subtotal >= Decimal("500.00"):
+            score += 25; signals.append("high_order_value")
+        if email_orders >= 4:
+            score += 25; signals.append("email_order_velocity")
+        if any(qty >= 5 for qty in quantities.values()):
+            score += 15; signals.append("unusual_quantity")
+        level = "high" if score >= 40 else ("medium" if score >= 20 else "low")
+        decision = "review" if level == "high" else "allow"
+        conn.execute("INSERT INTO fraud_events(id,order_id,customer_email,risk_score,risk_level,signals,decision,created_at) VALUES(?,?,?,?,?,?,?,?)", (str(uuid.uuid4()), order_id, email_key, score, level, json.dumps(signals), decision, now_iso()))
+        if decision == "review":
+            conn.execute("UPDATE orders SET status=? WHERE id=?", ("fraud_review", order_id))
+            audit(conn, "risk_engine", "order.flagged", "order", order_id, {"score": score, "signals": signals})
         saved = conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
     return {"order": public_order(saved), "replayed": False, "message": "Order created. Payment is not yet collected."}
 
