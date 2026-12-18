@@ -160,10 +160,10 @@ class ProductInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=2, max_length=140)
     description: str = Field(default="", max_length=4000)
-    category: str = Field(pattern="^(digital|services|ai)$")
-    product_type: str = Field(default="digital", pattern="^(digital|service|ai_solution)$")
+    category: str = Field(pattern="^(digital|services|ai|game_topups|game_services|transferable_accounts)$")
+    product_type: str = Field(default="digital", pattern="^(digital|service|ai_solution|game_topup|game_service|transferable_account)$")
     price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
-    currency: str = Field(default="USD", pattern="^(USD|EUR|GBP|SAR|AED|USDT)$")
+    currency: str = Field(default="USD", pattern="^USD$")
     image_url: str | None = Field(default=None, max_length=1000)
     delivery_note: str = Field(default="", max_length=1000)
     supplier: str = Field(default="manual", pattern="^(manual|scarabpay)$")
@@ -210,6 +210,9 @@ def categories():
         {"id": "digital", "name": "Digital Products", "description": "Downloadable tools, templates and resources"},
         {"id": "services", "name": "Creative Services", "description": "Specialist work delivered to order"},
         {"id": "ai", "name": "AI Solutions", "description": "AI tools, workflows and subscriptions"},
+        {"id": "game_topups", "name": "Game Top-ups & Gift Cards", "description": "Authorized game credits and digital gift cards"},
+        {"id": "game_services", "name": "Gaming Services", "description": "Permitted coaching, design and gaming support services"},
+        {"id": "transferable_accounts", "name": "Transferable Digital Accounts", "description": "Only accounts whose provider explicitly permits transfer"},
     ]
 
 @app.get("/api/products")
