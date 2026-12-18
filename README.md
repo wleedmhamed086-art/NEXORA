@@ -10,7 +10,7 @@ NEXORA is a bilingual Arabic/English storefront and commerce backend for digital
 - Responsive storefront with language switching, category filters, search and cart.
 - Public catalogue API and server-side price calculation.
 - Guest order creation with unique references and idempotency protection.
-- Multi-currency product catalogue; each order must use one currency.
+- USD-only product catalogue and checkout pricing.
 - Database adapter supports local SQLite and managed PostgreSQL through `DATABASE_URL`; PostgreSQL uses psycopg and server-side parameterized queries.
 - Admin-protected product creation, order review, manual payment confirmation, delivery recording and audit log.
 - ScarabPay supplier catalogue read-only connectivity using a separate server-side credential.
@@ -33,7 +33,7 @@ Set a strong NEXORA_ADMIN_API_KEY before using the /admin workspace or protected
 
 Run the automated tests with `pip install -e .[dev]` followed by `pytest`.
 
-## Production requirements
+## Catalogue policy\n\nThe catalogue supports `digital`, `services`, `ai`, `game_topups`, `game_services`, and `transferable_accounts`. Prices are USD-only. Game top-ups and gift cards must come from authorized suppliers. Gaming services must comply with the game publisher rules. Account listings are permitted only when the account provider explicitly allows transfer; personal financial/payment accounts, accounts registered to another person, stolen accounts, and game accounts whose terms prohibit sale or transfer must not be listed. PUBG account sales are excluded; authorized PUBG UC top-ups may be listed where the supplier is approved.\n\n## Production requirements
 
 SQLite is intended for local evaluation only. For production, configure a managed PostgreSQL connection in `DATABASE_URL` (with TLS/SSL as required by the provider). The application creates its initial tables on startup; a versioned migration system and a tested backup/restore procedure are still required before production orders. ScarabPay is the selected customer payment gateway. Configure `SCARABPAY_PAYMENT_API_KEY` and `SCARABPAY_PAYMENT_WEBHOOK_SECRET` to enable USD checkout invoices and signed payment confirmations. The webhook is the authority for marking orders paid; browser redirects are not treated as proof of payment. Payment amounts are USD-only until currency conversion and settlement rules are explicitly implemented.
 
