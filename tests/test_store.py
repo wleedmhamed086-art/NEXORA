@@ -190,7 +190,7 @@ def test_fraud_review_order_cannot_start_checkout(client):
         headers=headers,
         json={
             "customer_email": "highvalue@example.com",
-            "items": [{"product_id": product["id"], "quantity": 2}],
+            "items": [{"product_id": product["id"], "quantity": 5}],
         },
     )
     assert response.status_code == 201
