@@ -120,9 +120,8 @@ def test_idempotency_key_cannot_be_reused_for_different_order(client):
     assert changed.status_code == 409
 
 
-def test_mixed_currency_order_is_rejected(client):
-    usd = add_product(client, "10.00")
-    eur_response = client.post(
+def test_catalog_is_usd_only(client):
+    response = client.post(
         "/api/admin/products",
         headers={"X-Admin-Key": "test-admin-secret"},
         json={
@@ -133,18 +132,30 @@ def test_mixed_currency_order_is_rejected(client):
             "active": True,
         },
     )
-    assert eur_response.status_code == 201
-    response = client.post(
-        "/api/orders",
-        json={
-            "customer_email": "buyer@example.com",
-            "items": [
-                {"product_id": usd["id"], "quantity": 1},
-                {"product_id": eur_response.json()["product"]["id"], "quantity": 1},
-            ],
-        },
-    )
     assert response.status_code == 422
+
+
+def test_game_topup_and_transferable_account_categories(client):
+    headers = {"X-Admin-Key": "test-admin-secret"}
+    for category, product_type, name in [
+        ("game_topups", "game_topup", "PUBG UC Top-up"),
+        ("game_services", "game_service", "Gaming Coaching"),
+        ("transferable_accounts", "transferable_account", "Approved Software Account"),
+    ]:
+        response = client.post(
+            "/api/admin/products",
+            headers=headers,
+            json={
+                "name": name,
+                "category": category,
+                "product_type": product_type,
+                "price": "5.00",
+                "currency": "USD",
+                "active": True,
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["product"]["category"] == category
 
 def test_scarabpay_checkout_requires_gateway_configuration(client, monkeypatch):
     monkeypatch.delenv("SCARABPAY_PAYMENT_API_KEY", raising=False)
