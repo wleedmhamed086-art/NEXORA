@@ -365,6 +365,12 @@ def admin_products(actor: str = Depends(require_admin)):
         rows = conn.execute("SELECT * FROM products ORDER BY created_at DESC").fetchall()
     return {"items": [dict(r) for r in rows]}
 
+@app.get("/api/admin/fraud-events")
+def admin_fraud_events(limit: int = Query(default=100, ge=1, le=200), actor: str = Depends(require_admin)):
+    with db() as conn:
+        rows = conn.execute("SELECT id,order_id,customer_email,risk_score,risk_level,signals,decision,created_at FROM fraud_events ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+    return {"items": [{**dict(row), "signals": json.loads(row["signals"])} for row in rows]}
+
 @app.get("/api/admin/orders")
 def admin_orders(status_filter: str | None = Query(default=None, alias="status"), limit: int = Query(default=100, ge=1, le=200), actor: str = Depends(require_admin)):
     with db() as conn:
@@ -388,6 +394,8 @@ def confirm_payment(reference: str, actor: str = Depends(require_admin)):
             raise HTTPException(404, "Order not found")
         if row["payment_status"] == "paid":
             return {"order": public_order(row), "changed": False}
+        if row["status"] == "fraud_review":
+            raise HTTPException(409, "Order is on fraud review and cannot be manually confirmed")
         if row["status"] in {"cancelled", "refunded"}:
             raise HTTPException(409, "Cannot confirm payment for a cancelled or refunded order")
         conn.execute("UPDATE orders SET payment_status='paid',status='paid',updated_at=? WHERE id=?", (now_iso(), row["id"]))
