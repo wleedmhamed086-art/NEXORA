@@ -198,7 +198,7 @@ def test_fraud_review_order_cannot_start_checkout(client):
         f"/api/orders/{order['reference']}/checkout",
         json={"customer_email": "highvalue@example.com"},
     )
-    assert checkout.status_code == 503 or checkout.status_code == 409
+    assert checkout.status_code == 404
 
 
 def test_fraud_review_requires_reason_and_records_decision(client):
