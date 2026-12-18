@@ -201,3 +201,56 @@ def test_fraud_review_order_cannot_start_checkout(client):
         json={"customer_email": "highvalue@example.com"},
     )
     assert checkout.status_code == 503 or checkout.status_code == 409
+
+
+def test_fraud_review_requires_reason_and_records_decision(client):
+    product = add_product(client, "300.00")
+    response = client.post(
+        "/api/orders",
+        headers={"Idempotency-Key": "fraud-review-decision"},
+        json={
+            "customer_email": "review@example.com",
+            "items": [{"product_id": product["id"], "quantity": 5}],
+        },
+    )
+    order = response.json()["order"]
+    assert order["status"] == "fraud_review"
+
+    missing_reason = client.post(
+        f"/api/admin/orders/{order['reference']}/fraud-review",
+        headers={"X-Admin-Key": "test-admin-secret"},
+        json={"decision": "approve", "reason": ""},
+    )
+    assert missing_reason.status_code == 422
+
+    approved = client.post(
+        f"/api/admin/orders/{order['reference']}/fraud-review",
+        headers={"X-Admin-Key": "test-admin-secret"},
+        json={"decision": "approve", "reason": "Customer identity verified by support."},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["order"]["status"] == "awaiting_payment"
+
+
+def test_fraud_review_order_cannot_be_delivered_even_if_paid(client):
+    product = add_product(client, "300.00")
+    response = client.post(
+        "/api/orders",
+        headers={"Idempotency-Key": "fraud-review-delivery"},
+        json={
+            "customer_email": "hold@example.com",
+            "items": [{"product_id": product["id"], "quantity": 5}],
+        },
+    )
+    order = response.json()["order"]
+    with main.db() as conn:
+        conn.execute(
+            "UPDATE orders SET payment_status='paid' WHERE reference=?",
+            (order["reference"],),
+        )
+    delivered = client.post(
+        f"/api/admin/orders/{order['reference']}/deliver",
+        headers={"X-Admin-Key": "test-admin-secret"},
+        json={"content": "https://files.example/download"},
+    )
+    assert delivered.status_code == 409
